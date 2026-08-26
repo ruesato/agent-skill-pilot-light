@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "agent_skill_playful",
+  "project_id": "02a62c48-04a8-4f63-a0b4-559ad659fb4d"
+}
