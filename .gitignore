@@ -10,3 +10,8 @@
 # nothing here should ever match. This is a backstop, not the mechanism.
 auth/
 *storage-state*.json
+
+# Backstop only. playwright-mcp is launched with --output-dir pointed outside
+# every repo (docs/… §4.11), so nothing should ever match — but a session that
+# somehow starts without that flag would otherwise litter git status.
+.playwright-mcp/

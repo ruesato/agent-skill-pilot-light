@@ -412,6 +412,71 @@ So the resident protocol must state the ordering explicitly: **wait for hydratio
 before concluding anything**, and confirm a real login wall by the final page URL landing on a
 login path *together with* login controls in the snapshot — never by absence of content alone.
 
+### 4.11 Artifacts land in the session's cwd — including next to the credential file
+
+playwright-mcp writes auto-named artifacts (page snapshots, console logs) to a directory it derives
+at call time. Verified against the pinned 0.0.79 bundle (`playwright-core` `outputDir()`):
+
+```js
+function outputDir(options) {
+  if (options.config.outputDir) return path.resolve(options.config.outputDir);
+  const baseName = options.config.skillMode ? '.playwright-cli' : '.playwright-mcp';
+  if (isSystemDirectory(options.cwd) || !isWritable(options.cwd))
+    return path.join(os.tmpdir(), baseName);
+  return path.join(options.cwd, baseName);
+}
+```
+
+So with no `outputDir` configured it is **`<cwd>/.playwright-mcp`** — the repo the agent happens to
+be working in. Reproduced here: one `browser_navigate` to `about:blank` left
+`.playwright-mcp/page-2026-08-28T02-41-26-085Z.yml` untracked in this repo's `git status`. Twenty
+minutes of real testing in `~/code/ru-portfolio` produced 54 files. Because pilot-light installs at
+user scope, this reached *every* project on the machine, not only the ones that opted in.
+
+The same defect had a second, worse instance. `pw-auth login` spawns the server with `cwd = AUTH_DIR`
+(§4.2, so the storage tool may write there), which put `~/.claude/auth/.playwright-mcp/` — a console
+log and a page snapshot **of the login page** — beside `default.json` in the 0700 credential
+directory.
+
+**The flag exists.** `--output-dir <path>` (env `PLAYWRIGHT_MCP_OUTPUT_DIR`) is real in 0.0.79 and,
+unlike `--caps=storage`, is documented correctly in `--help`. It is set in both places, pointed at
+a per-session directory under the OS temp dir:
+
+```
+--output-dir=${TMPDIR:-/tmp}/pilot-light-mcp/${CLAUDE_CODE_SESSION_ID:-shared}   # .mcp.json
+join(tmpdir(), 'pilot-light-mcp', 'pw-auth')                                     # bin/pw-auth
+```
+
+Temp rather than `~/.claude/pilot-light/` for a specific reason: per §4.2 the output directory
+becomes an **allowed root for tool-time writes**. Putting it under `~/.claude` would hand every
+browser tool call a writable foothold inside the directory this whole design exists to keep agents
+out of. Temp also gets OS-level cleanup for free, which is why no pruning command is needed.
+
+Three things about this are worth keeping straight.
+
+**`--output-dir` does not redirect agent-named files.** Verified in the bundle: `resolveClientFile`
+routes a call that supplies `suggestedFilename` through `workspaceFile()` → `path.resolve(cwd, name)`,
+and only auto-named files through `outputFile()` → `outputDir()`. So a `browser_take_screenshot
+{filename: "shot.png"}` still writes into the session's cwd. That is the intended escape hatch — an
+agent asked for a named file in the workspace — and it is bounded, one file per explicit request.
+The unbounded automatic accumulation is what the flag stops.
+
+**This is also what keeps `pw-auth login` working.** It captures with
+`browser_storage_state {filename: "<profile>.json"}` — a `suggestedFilename`, hence resolved against
+`cwd = AUTH_DIR`, not against the new output dir. Allowed roots are the *union* of output dir and
+workspace, so redirecting one does not close the other.
+
+**Eviction is opt-in.** `forceOutputBudget()` returns immediately unless `outputMaxSize` is set —
+there is no default, so artifacts otherwise grow without limit. `--output-max-size=268435456`
+(256 MB) caps it; over budget, oldest-first by mtime across the whole output dir.
+
+> **Inference, not verified:** whether `CLAUDE_CODE_SESSION_ID` is present in the environment
+> Claude Code expands `.mcp.json` against when it spawns a plugin MCP server. `claude mcp list`
+> resolves it to the `shared` fallback, but that is a separate CLI process with no session. The
+> fallback is safe either way — `.../pilot-light-mcp/shared` is still outside every repo — so the
+> only thing at stake is whether concurrent sessions get separate directories or share one. Confirm
+> by checking which path a fresh session's snapshot link reports.
+
 ---
 
 ## 5. Security analysis: the CDP debugging port

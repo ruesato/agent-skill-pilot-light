@@ -135,6 +135,13 @@ way it is. Read §4 before changing anything — most of it contradicts a reason
 - **Pin `@playwright/mcp`.** Never `@latest` — this package is handed a live session on every launch.
 - **`--caps=storage` is mandatory and undocumented in `--help`.** Without it the storage tools do
   not exist and the recovery path silently cannot work.
+- **`--output-dir` is mandatory, in both spawn sites.** Without it playwright-mcp writes snapshots
+  and console logs to `<cwd>/.playwright-mcp` — inside whatever repo the session is working in, and,
+  for `pw-auth login` (whose cwd is the auth dir by design), right next to the credential file. Both
+  `.mcp.json` and `bin/pw-auth` point it under `$TMPDIR`, never under `~/.claude`: the output dir
+  becomes an allowed root for tool-time writes, so `~/.claude` must not be one. It does not redirect
+  agent-supplied filenames — those still resolve against cwd, which is also what keeps the storage
+  capture landing in the auth dir.
 - **Three files share one config surface** — `.mcp.json`, `bin/pw-auth`, `hooks/auth-status.mjs` all
   read `PW_AUTH_*`. A change to the profile default or browser must land in all three; they are
   independent copies of the same convention.

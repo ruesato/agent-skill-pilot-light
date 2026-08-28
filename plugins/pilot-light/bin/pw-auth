@@ -19,10 +19,13 @@
 //   PW_AUTH_BROWSER   browser to drive         default chrome
 //   PW_AUTH_CYCLE_H   SSO lifetime in hours    default 23
 //   PW_AUTH_MAX_RUN_H longest expected run     default 12
+// Not an env knob, but shared with ../.mcp.json all the same: both point
+// --output-dir at $TMPDIR/pilot-light-mcp/* so browser artifacts stay out of
+// the credential directory and out of whatever repo a session is working in.
 
 import { spawn } from 'node:child_process';
 import { chmodSync, statSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -30,6 +33,9 @@ const MCP = '@playwright/mcp@0.0.79';      // pinned: this package is handed a l
 const AUTH_DIR = process.env.PW_AUTH_DIR || join(homedir(), '.claude', 'auth');
 const PROFILE = process.env.PW_AUTH_PROFILE || 'default';
 const BROWSER = process.env.PW_AUTH_BROWSER || 'chrome';
+// Browser artifacts (snapshots, console logs) must not land next to the
+// credential file — see ../../../docs/playwright-mcp-multi-agent-auth.md §4.11.
+const OUTPUT_DIR = join(tmpdir(), 'pilot-light-mcp', 'pw-auth');
 const CYCLE_H = Number(process.env.PW_AUTH_CYCLE_H) || 23;      // SSO lifetime
 const MAX_RUN_H = Number(process.env.PW_AUTH_MAX_RUN_H) || 12;  // longest expected agent run
 const REFRESH_AT_H = CYCLE_H - MAX_RUN_H;  // refresh before a run can outlive auth
@@ -163,7 +169,8 @@ async function login(url, profile = PROFILE) {
   if (!url) { console.error('usage: pw-auth login <url> [profile] [--keep-all] [--also <host>]'); process.exit(2); }
   mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
   // cwd = AUTH_DIR makes it the workspace root, so the storage tool may write here.
-  const p = spawn('npx', [MCP, '--isolated', '--caps=storage', `--browser=${BROWSER}`],
+  const p = spawn('npx', [MCP, '--isolated', '--caps=storage', `--browser=${BROWSER}`,
+                          `--output-dir=${OUTPUT_DIR}`],
     { stdio: ['pipe', 'pipe', 'inherit'], cwd: AUTH_DIR });
 
   let buf = '';
