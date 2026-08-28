@@ -60,18 +60,76 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 
 ## Build & Test
 
-_Add your build and test commands here_
+No build step — the plugin is plain files. Everything is verified by running it.
 
 ```bash
-# Example:
-# npm install
-# npm test
+# validate the marketplace + plugin manifests
+claude plugin validate .
+
+# exercise the auth CLI (safe, read-only)
+./plugins/pilot-light/bin/pw-auth status
+./plugins/pilot-light/bin/pw-auth inspect
+
+# exercise the SessionStart hook in any auth state
+PW_AUTH_DIR=/tmp/x PW_AUTH_PROFILE=absent ./plugins/pilot-light/hooks/auth-status.mjs
+
+# see what Claude Code actually registers
+claude plugin details pilot-light
 ```
+
+**Test plugin changes in a throwaway config, never your real one:**
+
+```bash
+export CLAUDE_CONFIG_DIR=/tmp/pl-test/cfg
+claude plugin marketplace add ~/code/agent-skill-pilot-light
+claude plugin install pilot-light@agent-skill-pilot-light
+claude mcp list          # shows the resolved server args
+```
+
+A local-path marketplace serves the plugin **live from this directory**, so edits take effect next
+session with no reinstall. Note `claude -p` will not run in a throwaway config dir — it is not
+logged in.
 
 ## Architecture Overview
 
-_Add a brief overview of your project architecture_
+This repo is both a **marketplace** (`.claude-plugin/marketplace.json`) and the home of the
+**pilot-light** plugin under `plugins/`.
+
+pilot-light lets concurrent agent sessions drive an *already authenticated* browser without any
+agent handling credentials:
+
+1. A human logs in once via `pw-auth login`, which captures cookies + localStorage to
+   `~/.claude/auth/<profile>.json` (mode 600, outside every repo).
+2. Every agent session launches playwright-mcp with `--isolated --storage-state=<that file>`, so
+   each gets its own isolated context, already logged in.
+3. A `SessionStart` hook injects a resident recovery protocol, plus a staleness warning when the
+   profile is old enough that a run could outlive it.
+
+```
+.claude-plugin/marketplace.json   marketplace manifest
+docs/                             the research and every verified finding
+plugins/pilot-light/
+  .claude-plugin/plugin.json      plugin manifest
+  .mcp.json                       playwright server + flags  (pre-session)
+  bin/pw-auth                     login / status / inspect / prune  (on Bash PATH)
+  hooks/auth-status.mjs           SessionStart: protocol + staleness  (at failure time)
+```
+
+`docs/playwright-mcp-multi-agent-auth.md` is the source of truth for *why* each piece is shaped the
+way it is. Read §4 before changing anything — most of it contradicts a reasonable assumption.
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+- **Verify, never assume.** Every claim in the doc was tested against the shipped package or a real
+  session. Flags and options get checked against the pinned tarball or canonical docs, and anything
+  inferred is labelled as inference.
+- **Pin `@playwright/mcp`.** Never `@latest` — this package is handed a live session on every launch.
+- **`--caps=storage` is mandatory and undocumented in `--help`.** Without it the storage tools do
+  not exist and the recovery path silently cannot work.
+- **Three files share one config surface** — `.mcp.json`, `bin/pw-auth`, `hooks/auth-status.mjs` all
+  read `PW_AUTH_*`. A change to the profile default or browser must land in all three; they are
+  independent copies of the same convention.
+- **Captures are pruned to the target site by default.** An SSO login sweeps in identity-provider
+  cookies, so an unpruned profile grants far more reach than the task needs.
+- **Never commit a captured profile.** They live outside every repo by design.
+- Task tracking is `bd` (prefix `pl-`), and durable findings go in `bd remember`, not markdown.

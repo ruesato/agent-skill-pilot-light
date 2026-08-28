@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "playwright": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "@playwright/mcp@0.0.79",
+        "--isolated",
+        "--caps=storage",
+        "--browser=${PW_AUTH_BROWSER:-chrome}",
+        "--storage-state=${HOME}/.claude/auth/${PW_AUTH_PROFILE:-default}.json"
+      ]
+    }
+  }
+}

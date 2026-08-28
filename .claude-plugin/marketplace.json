@@ -1,0 +1,14 @@
+{
+  "name": "agent-skill-pilot-light",
+  "owner": {
+    "name": "Ryan Uesato"
+  },
+  "description": "Claude Code plugins for driving authenticated browsers from concurrent agent sessions.",
+  "plugins": [
+    {
+      "name": "pilot-light",
+      "source": "./plugins/pilot-light",
+      "description": "Authenticated Playwright for concurrent agent sessions: every session gets its own isolated browser context, seeded at launch from a stored auth profile."
+    }
+  ]
+}

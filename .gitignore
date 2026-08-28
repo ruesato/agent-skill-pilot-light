@@ -4,3 +4,9 @@
 *.db
 .beads-credential-key
 .beads/proxieddb/
+
+# Captured browser auth (Playwright storage state). Profiles deliberately live
+# OUTSIDE every repo — see docs/playwright-mcp-multi-agent-auth.md §4.2 — so
+# nothing here should ever match. This is a backstop, not the mechanism.
+auth/
+*storage-state*.json

@@ -1,0 +1,238 @@
+#!/usr/bin/env node
+// pw-auth — mint / inspect Playwright storage-state for agent sessions.
+//   pw-auth login <url> [profile] [--keep-all] [--also <host>]
+//   pw-auth status  [profile]
+//   pw-auth inspect [profile]
+//   pw-auth prune <url|origin> [profile] [--also <host>]
+// State lives outside every repo; agents read it via --storage-state at launch.
+//
+// Captures are pruned to the target site by default. storageState() collects
+// cookies for EVERY origin the context visited, and an SSO login necessarily
+// visits the identity provider — so an unpruned Linear capture also carries a
+// live Google session. IdP cookies are needed to PERFORM a login, not to REMAIN
+// logged in (verified), so dropping them costs nothing and removes the agent's
+// reach into unrelated properties.
+//
+// Config (must stay in sync with ../.mcp.json):
+//   PW_AUTH_DIR       where profiles live      default ~/.claude/auth
+//   PW_AUTH_PROFILE   default profile name     default "default"
+//   PW_AUTH_BROWSER   browser to drive         default chrome
+//   PW_AUTH_CYCLE_H   SSO lifetime in hours    default 23
+//   PW_AUTH_MAX_RUN_H longest expected run     default 12
+
+import { spawn } from 'node:child_process';
+import { chmodSync, statSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const MCP = '@playwright/mcp@0.0.79';      // pinned: this package is handed a live session
+const AUTH_DIR = process.env.PW_AUTH_DIR || join(homedir(), '.claude', 'auth');
+const PROFILE = process.env.PW_AUTH_PROFILE || 'default';
+const BROWSER = process.env.PW_AUTH_BROWSER || 'chrome';
+const CYCLE_H = Number(process.env.PW_AUTH_CYCLE_H) || 23;      // SSO lifetime
+const MAX_RUN_H = Number(process.env.PW_AUTH_MAX_RUN_H) || 12;  // longest expected agent run
+const REFRESH_AT_H = CYCLE_H - MAX_RUN_H;  // refresh before a run can outlive auth
+
+// ---- args: positionals plus --keep-all / --also <host> (repeatable) ----------
+const argv = process.argv.slice(2);
+const opts = { keepAll: false, also: [] };
+const pos = [];
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--keep-all') opts.keepAll = true;
+  else if (argv[i] === '--also') opts.also.push(String(argv[++i] ?? '').toLowerCase());
+  else pos.push(argv[i]);
+}
+const [cmd, ...rest] = pos;
+
+const profilePath = p => join(AUTH_DIR, `${p}.json`);
+
+function hostOf(s) {
+  try { return new URL(s.includes('://') ? s : `https://${s}`).hostname.toLowerCase(); }
+  catch { return String(s).toLowerCase(); }
+}
+
+// RFC 6265-style domain match, plus same-site subdomains of the target. Keeps
+// `.linear.app` and `uploads.linear.app` for target linear.app; drops google.com.
+function sameSite(cookieDomain, host) {
+  const d = String(cookieDomain || '').replace(/^\./, '').toLowerCase();
+  const h = host;
+  if (!d || !h) return false;
+  return h === d || h.endsWith('.' + d) || d.endsWith('.' + h);
+}
+
+function prune(state, hosts) {
+  const keptCookies = [], dropped = {};
+  for (const c of state.cookies ?? []) {
+    if (hosts.some(h => sameSite(c.domain, h))) keptCookies.push(c);
+    else dropped[c.domain] = (dropped[c.domain] ?? 0) + 1;
+  }
+  const keptOrigins = [], droppedOrigins = [];
+  for (const o of state.origins ?? []) {
+    if (hosts.some(h => sameSite(hostOf(o.origin), h))) keptOrigins.push(o);
+    else droppedOrigins.push(o.origin);
+  }
+  return { state: { ...state, cookies: keptCookies, origins: keptOrigins }, dropped, droppedOrigins };
+}
+
+function report({ dropped, droppedOrigins }) {
+  const domains = Object.keys(dropped);
+  if (!domains.length && !droppedOrigins.length) { console.log('  pruning: nothing to drop'); return; }
+  const total = Object.values(dropped).reduce((a, b) => a + b, 0);
+  console.log(`  pruned: dropped ${total} cookie(s) from ${domains.length} unrelated domain(s)`);
+  for (const d of domains.sort()) console.log(`    - ${d}: ${dropped[d]}`);
+  for (const o of droppedOrigins) console.log(`    - localStorage origin ${o}`);
+}
+
+function writeState(file, state) {
+  writeFileSync(file, JSON.stringify(state), 'utf8');
+  chmodSync(file, 0o600);
+}
+
+// ---- summary / warning ------------------------------------------------------
+function summarise(file) {
+  let state;
+  try { state = JSON.parse(readFileSync(file, 'utf8')); }
+  catch { console.log('  unreadable state file'); return false; }
+  const cookies = state.cookies ?? [];
+  const origins = state.origins ?? [];
+  const lsKeys = origins.reduce((n, o) => n + (o.localStorage?.length ?? 0), 0);
+  console.log(`  captured: ${cookies.length} cookie(s), ${lsKeys} localStorage key(s) across ${origins.length} origin(s)`);
+  const byDomain = {};
+  for (const c of cookies) byDomain[c.domain] = (byDomain[c.domain] ?? 0) + 1;
+  const domains = Object.keys(byDomain).sort();
+  for (const d of domains) console.log(`    ${d}: ${byDomain[d]}`);
+  // Group related domains: .example.com + app.example.com is ONE site, not two.
+  // Only genuinely unrelated sites are worth warning about.
+  const sites = [];
+  for (const d of domains) {
+    const bare = d.replace(/^\./, '');
+    const hit = sites.find(g => g.some(x => sameSite(x, bare) || sameSite(bare, x)));
+    if (hit) hit.push(bare); else sites.push([bare]);
+  }
+  if (sites.length > 1) {
+    console.log(`  NOTE: cookies span ${sites.length} unrelated sites — this profile grants agents`);
+    console.log('  access to every one of them. Re-mint with pruning, or: pw-auth prune <url> <profile>');
+  }
+  if (!cookies.length && !lsKeys) {
+    console.log('  WARNING: nothing captured. storageState covers cookies + localStorage only —');
+    console.log('  this app likely holds auth in sessionStorage or IndexedDB. Seeded agents will');
+    console.log('  land on a login page. Verify before relying on this profile.');
+    return false;
+  }
+  return true;
+}
+
+function status(profile = PROFILE) {
+  const file = profilePath(profile);
+  if (!existsSync(file)) {
+    console.log(`${profile}: no stored state — run: pw-auth login <url> ${profile}`);
+    return 1;
+  }
+  const age = (Date.now() - statSync(file).mtimeMs) / 36e5;
+  const stale = age >= REFRESH_AT_H;
+  console.log(`${profile}: ${age.toFixed(1)}h old, ~${(CYCLE_H - age).toFixed(1)}h left of ${CYCLE_H}h cycle`);
+  console.log(stale
+    ? `  STALE (>=${REFRESH_AT_H}h) — refresh before starting a run`
+    : `  ok — a ${MAX_RUN_H}h run started now finishes before expiry`);
+  return stale ? 1 : 0;
+}
+
+function inspect(profile = PROFILE) {
+  const file = profilePath(profile);
+  if (!existsSync(file)) { console.log(`${profile}: no stored state — run: pw-auth login <url> ${profile}`); return 1; }
+  console.log(`${profile}: ${file}`);
+  return summarise(file) ? 0 : 1;
+}
+
+function pruneExisting(target, profile = PROFILE) {
+  if (!target) { console.error('usage: pw-auth prune <url|origin> [profile] [--also <host>]'); return 2; }
+  const file = profilePath(profile);
+  if (!existsSync(file)) { console.log(`${profile}: no stored state`); return 1; }
+  const hosts = [hostOf(target), ...opts.also.map(hostOf)];
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  const res = prune(state, hosts);
+  writeState(file, res.state);
+  console.log(`${profile}: pruned to ${hosts.join(', ')}`);
+  report(res);
+  summarise(file);
+  return 0;
+}
+
+async function login(url, profile = PROFILE) {
+  if (!url) { console.error('usage: pw-auth login <url> [profile] [--keep-all] [--also <host>]'); process.exit(2); }
+  mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
+  // cwd = AUTH_DIR makes it the workspace root, so the storage tool may write here.
+  const p = spawn('npx', [MCP, '--isolated', '--caps=storage', `--browser=${BROWSER}`],
+    { stdio: ['pipe', 'pipe', 'inherit'], cwd: AUTH_DIR });
+
+  let buf = '';
+  const send = o => p.stdin.write(JSON.stringify(o) + '\n');
+  const call = (id, name, args = {}) =>
+    send({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+  const waiters = new Map();
+  const rpc = (id, fn) => new Promise(res => { waiters.set(id, res); fn(); });
+
+  p.stdout.on('data', d => {
+    buf += d;
+    const lines = buf.split('\n'); buf = lines.pop();
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let m; try { m = JSON.parse(line); } catch { continue; }
+      if (waiters.has(m.id)) { waiters.get(m.id)(m); waiters.delete(m.id); }
+    }
+  });
+
+  await rpc(1, () => send({ jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'pw-auth', version: '1' } } }));
+  send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+
+  const nav = await rpc(2, () => call(2, 'browser_navigate', { url }));
+  if (nav.error || nav.result?.isError) {
+    console.error('navigation failed:', JSON.stringify(nav.error ?? nav.result).slice(0, 300));
+    p.kill(); process.exit(1);
+  }
+
+  console.log(`\n  A ${BROWSER} window is open at ${url}`);
+  console.log('  Log in there, then press Enter here to capture the session.\n');
+  await new Promise(res => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    rl.question('', () => { rl.close(); res(); });
+  });
+
+  const out = await rpc(3, () => call(3, 'browser_storage_state', { filename: `${profile}.json` }));
+  if (out.error || out.result?.isError) {
+    console.error('capture failed:', JSON.stringify(out.error ?? out.result).slice(0, 300));
+    p.kill(); process.exit(1);
+  }
+
+  const file = profilePath(profile);
+  chmodSync(file, 0o600);
+
+  if (opts.keepAll) {
+    console.log(`\n  saved ${file} (600)`);
+    console.log('  NOT pruned (--keep-all): this profile carries cookies for every origin the');
+    console.log('  login flow touched, including the identity provider.');
+  } else {
+    const hosts = [hostOf(url), ...opts.also.map(hostOf)];
+    const res = prune(JSON.parse(readFileSync(file, 'utf8')), hosts);
+    writeState(file, res.state);
+    console.log(`\n  saved ${file} (600), scoped to ${hosts.join(', ')}`);
+    report(res);
+  }
+
+  summarise(file);
+  console.log(`  agents: --storage-state=${file}`);
+  console.log(`  valid ~${CYCLE_H}h; refresh when >${REFRESH_AT_H}h old (pw-auth status ${profile})\n`);
+  await rpc(4, () => call(4, 'browser_close'));
+  p.kill();
+}
+
+if (cmd === 'login') await login(rest[0], rest[1]);
+else if (cmd === 'status') process.exit(status(rest[0]));
+else if (cmd === 'inspect') process.exit(inspect(rest[0]));
+else if (cmd === 'prune') process.exit(pruneExisting(rest[0], rest[1]));
+else {
+  console.error('usage:\n  pw-auth login <url> [profile] [--keep-all] [--also <host>]\n  pw-auth status  [profile]\n  pw-auth inspect [profile]\n  pw-auth prune <url|origin> [profile] [--also <host>]');
+  process.exit(2);
+}
