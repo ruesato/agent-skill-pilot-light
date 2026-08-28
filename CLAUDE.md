@@ -111,7 +111,7 @@ docs/                             the research and every verified finding
 plugins/pilot-light/
   .claude-plugin/plugin.json      plugin manifest
   .mcp.json                       playwright server + flags  (pre-session)
-  bin/pw-auth                     login / status / inspect / prune  (on Bash PATH)
+  bin/pw-auth                     login / status / inspect / prune  (absolute path only)
   hooks/auth-status.mjs           SessionStart: protocol + staleness  (at failure time)
 ```
 
@@ -129,6 +129,11 @@ way it is. Read §4 before changing anything — most of it contradicts a reason
 - **Three files share one config surface** — `.mcp.json`, `bin/pw-auth`, `hooks/auth-status.mjs` all
   read `PW_AUTH_*`. A change to the profile default or browser must land in all three; they are
   independent copies of the same convention.
+- **`pw-auth` is never on PATH.** Claude Code does not add a plugin's `bin/` to it, so it must be
+  invoked by absolute path. The SessionStart hook resolves that path itself — `CLAUDE_PLUGIN_ROOT`
+  when the harness sets it, `import.meta.url` otherwise — so its recovery advice always names a
+  command the user can actually run. Never hardcode either path: a `directory` marketplace resolves
+  to this source tree, a git-installed one to the versioned plugin cache.
 - **Captures are pruned to the target site by default.** An SSO login sweeps in identity-provider
   cookies, so an unpruned profile grants far more reach than the task needs.
 - **Never commit a captured profile.** They live outside every repo by design.
