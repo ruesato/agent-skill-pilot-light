@@ -12,6 +12,19 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__plugin_pilot-light_playwright__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/wall-guard.mjs",
+            "args": [],
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

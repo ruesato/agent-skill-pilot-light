@@ -1,7 +1,7 @@
 {
   "name": "pilot-light",
   "displayName": "Pilot Light",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Authenticated Playwright for concurrent agent sessions. One long-lived auth profile is kept alive out of band; every session lights its own isolated browser context from it, so agents reach logged-in pages without ever handling credentials.",
   "author": {
     "name": "Ryan Uesato"

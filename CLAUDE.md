@@ -73,6 +73,11 @@ claude plugin validate .
 # exercise the SessionStart hook in any auth state
 PW_AUTH_DIR=/tmp/x PW_AUTH_PROFILE=absent ./plugins/pilot-light/hooks/auth-status.mjs
 
+# exercise the wall guard — it reads a PostToolUse payload on stdin and emits
+# additionalContext only when a snapshot shows a genuine wall
+echo '{"session_id":"t","tool_name":"...playwright__browser_navigate",
+       "tool_input":{"url":"https://example.com/app"}}' | ./plugins/pilot-light/hooks/wall-guard.mjs
+
 # see what Claude Code actually registers
 claude plugin details pilot-light
 ```
@@ -104,6 +109,8 @@ agent handling credentials:
    each gets its own isolated context, already logged in.
 3. A `SessionStart` hook injects a resident recovery protocol, plus a staleness warning when the
    profile is old enough that a run could outlive it.
+4. A `PostToolUse` hook watches every `browser_snapshot` and, on a real login wall, injects the next
+   action directly. Instructions alone are not enough — see the enforcement note below.
 
 ```
 .claude-plugin/marketplace.json   marketplace manifest
@@ -113,6 +120,8 @@ plugins/pilot-light/
   .mcp.json                       playwright server + flags  (pre-session)
   bin/pw-auth                     login / status / inspect / prune  (absolute path only)
   hooks/auth-status.mjs           SessionStart: protocol + staleness  (at failure time)
+  hooks/wall-guard.mjs            PostToolUse: detects a login wall, forces the retry
+  hooks/hooks.json                registers both
 ```
 
 `docs/playwright-mcp-multi-agent-auth.md` is the source of truth for *why* each piece is shaped the
@@ -134,6 +143,19 @@ way it is. Read §4 before changing anything — most of it contradicts a reason
   when the harness sets it, `import.meta.url` otherwise — so its recovery advice always names a
   command the user can actually run. Never hardcode either path: a `directory` marketplace resolves
   to this source tree, a git-installed one to the versioned plugin cache.
+- **Enforce, do not instruct, anything that must survive a weak model.** The SessionStart protocol
+  told agents to retry `browser_close` + renavigate at a login wall. Sonnet complied; Haiku ignored
+  it every time — no hydration wait, no retry, and it offered to log in, which the protocol forbids
+  outright. Strengthening the wording changed nothing. `wall-guard.mjs` fixed it by injecting the
+  instruction at the moment of failure instead of hoping it was remembered from session start.
+- **The wall guard hooks `browser_snapshot`, never `browser_navigate`.** Verified against a real
+  wall: `browser_navigate`'s response reports the *requested* URL because the redirect has not
+  settled, and refers to the snapshot as a file rather than inlining it — the walled and
+  authenticated responses are byte-identical. Only `browser_snapshot` carries the final URL and the
+  snapshot inline.
+- **A wall needs both signals.** Final URL bounced away from the requested deep link AND login
+  controls in the snapshot. Either alone false-positives: apps legitimately redirect, and marketing
+  copy legitimately says "sign up".
 - **Captures are pruned to the target site by default.** An SSO login sweeps in identity-provider
   cookies, so an unpruned profile grants far more reach than the task needs.
 - **Never commit a captured profile.** They live outside every repo by design.
