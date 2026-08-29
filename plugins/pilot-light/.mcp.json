@@ -9,7 +9,7 @@
         "--caps=storage",
         "--browser=${PW_AUTH_BROWSER:-chrome}",
         "--storage-state=${HOME}/.claude/auth/${PW_AUTH_PROFILE:-default}.json",
-        "--output-dir=${TMPDIR:-/tmp}/pilot-light-mcp/${CLAUDE_CODE_SESSION_ID:-shared}",
+        "--output-dir=${TMPDIR:-/tmp}/pilot-light-mcp/shared",
         "--output-max-size=268435456"
       ]
     }

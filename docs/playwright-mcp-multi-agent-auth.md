@@ -443,8 +443,8 @@ unlike `--caps=storage`, is documented correctly in `--help`. It is set in both 
 a per-session directory under the OS temp dir:
 
 ```
---output-dir=${TMPDIR:-/tmp}/pilot-light-mcp/${CLAUDE_CODE_SESSION_ID:-shared}   # .mcp.json
-join(tmpdir(), 'pilot-light-mcp', 'pw-auth')                                     # bin/pw-auth
+--output-dir=${TMPDIR:-/tmp}/pilot-light-mcp/shared    # .mcp.json
+join(tmpdir(), 'pilot-light-mcp', 'pw-auth')          # bin/pw-auth
 ```
 
 Temp rather than `~/.claude/pilot-light/` for a specific reason: per §4.2 the output directory
@@ -470,12 +470,52 @@ workspace, so redirecting one does not close the other.
 there is no default, so artifacts otherwise grow without limit. `--output-max-size=268435456`
 (256 MB) caps it; over budget, oldest-first by mtime across the whole output dir.
 
-> **Inference, not verified:** whether `CLAUDE_CODE_SESSION_ID` is present in the environment
-> Claude Code expands `.mcp.json` against when it spawns a plugin MCP server. `claude mcp list`
-> resolves it to the `shared` fallback, but that is a separate CLI process with no session. The
-> fallback is safe either way — `.../pilot-light-mcp/shared` is still outside every repo — so the
-> only thing at stake is whether concurrent sessions get separate directories or share one. Confirm
-> by checking which path a fresh session's snapshot link reports.
+**`${CLAUDE_CODE_SESSION_ID}` does not expand here — verified, and the segment is dead config.**
+Measured in a real session (2026-08-28, Claude Code 2.1.251): a `browser_navigate` returned
+`.../T/pilot-light-mcp/shared/page-…yml`, the literal fallback, in a session whose id was
+`8bc7ea64-c568-4949-a504-0c4100e7924f`.
+
+The obvious explanation is wrong. An earlier round of tests through a nested `claude mcp list`
+showed `PW_AUTH_PROFILE`, `PW_AUTH_BROWSER`, `CLAUDE_PID` and `CLAUDE_CODE_ENTRYPOINT` all
+expanding while `CLAUDECODE` and `CLAUDE_CODE_SESSION_ID` fell through, which suggested the nested
+CLI was clearing those two for its own hygiene — making the measurement, not the config, the
+problem. It is not: `CLAUDE_CODE_SESSION_ID` **is** present and correct in the environment of a
+child process of the live session, and it still did not expand at the real spawn. So the variable
+exists; the expansion does not see it.
+
+A follow-up probe settled the mechanism. One session was launched with every candidate encoded into
+a single `--output-dir` path; the resulting directory was
+`probe/pid-NO.ent-cli.cc-NO.bridge-NO.sid-NO`:
+
+| Variable | At a real MCP spawn |
+|---|---|
+| `HOME`, `TMPDIR`, `PW_AUTH_BROWSER`, `PW_AUTH_PROFILE` | expand |
+| `CLAUDE_CODE_ENTRYPOINT` | expands (`cli`) |
+| `CLAUDE_PID` | **does not** |
+| `CLAUDECODE` | **does not** |
+| `CLAUDE_CODE_BRIDGE_SESSION_ID` | **does not** |
+| `CLAUDE_CODE_SESSION_ID` | **does not** |
+
+That rules out both earlier theories. It is not a `CLAUDE_*` blanket strip, since `ENTRYPOINT`
+expands; and it is not load-order, since `CLAUDE_PID` exists long before a session id and still
+fails.
+
+**The rule: expansion resolves against the environment Claude Code was *launched* with, not the
+augmented environment it builds for child processes.** The four failures are exactly the variables
+Claude Code injects per-child — a Bash-tool child sees all of them, alongside
+`CLAUDE_CODE_CHILD_SESSION` and the messaging socket and token — while `CLAUDE_CODE_ENTRYPOINT` is
+set by the launcher before exec, so it is already in the parent's own `process.env`.
+
+**So per-session isolation is impossible here, not merely unimplemented.** Every value that varies
+per session lives in the injected set, and the launch environment is identical across concurrent
+sessions started from the same shell. The segment was dropped rather than left as config that
+silently never fires; the path is byte-identical to what every session already resolved to, so
+nothing about the behaviour changed. Keeping it a *sibling* of `pilot-light-mcp/pw-auth` rather than
+its parent also keeps `--output-max-size` eviction from reaching the login flow's artifacts.
+
+The residual cost is unchanged and small: concurrent sessions share one 256 MB budget and evict each
+other oldest-first. That yields a stale artifact link, never a failed run — and the path is outside
+every repo, which is the property that actually matters.
 
 ---
 
